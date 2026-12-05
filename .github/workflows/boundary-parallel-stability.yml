@@ -1,0 +1,65 @@
+name: Four-worker controlled fluid trajectory stability
+on:
+  push:
+    branches: [perf/boundary-parallel-stability-001]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trajectory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        version:
+          - {name: '010', stock: 51c153e05974836eea17db445e30f1ff64bb5b32, candidate: bf9d35f009b72812d297782a65563fca4df71c71}
+          - {name: '011', stock: 34eda88e559248f21e4dbbb5894a7df997d16fb3, candidate: 14feb836d4a2b7bf2e9a471159c01f7dc662b3df}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lab
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.version.stock }}
+          path: stock
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.version.candidate }}
+          path: candidate
+      - name: Identical four-worker witness and dependency lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          { rustc -Vv; lscpu; git -C stock rev-parse HEAD; git -C candidate rev-parse HEAD; } | tee evidence/provenance.txt
+          (cd stock && cargo generate-lockfile)
+          cp stock/Cargo.lock candidate/Cargo.lock
+          cp stock/Cargo.lock evidence/
+          for v in stock candidate; do
+            mkdir -p "$v/build/salva2d/examples"
+            cp lab/build/salva2d/examples/boundary_trajectory.rs "$v/build/salva2d/examples/"
+            cargo build --locked --manifest-path "$v/Cargo.toml" --target-dir "$v-target" --release -p salva2d --features rapier,parallel --example boundary_trajectory
+          done
+      - name: Four independent repetitions per variant, six controlled fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          for case in 'static 1000 4 120' 'static 1000 2048 120' 'static 7000 16 60' 'static 7000 2048 60' 'excluded 1000 2048 120' 'excluded 7000 2048 60'; do
+            read -r mode n count ticks <<< "$case"
+            label="$mode-$n-$count"
+            for repeat in 1 2 3 4; do
+              if ((repeat%2)); then variants="stock candidate"; else variants="candidate stock"; fi
+              for v in $variants; do
+                "$v-target/release/examples/boundary_trajectory" "$mode" "$n" "$count" "$ticks" "evidence/$label-$v-$repeat.bin" | tee -a evidence/runs.txt
+              done
+            done
+            python lab/tools/parallel_stability.py evidence "$label" "$n" "$ticks" | tee -a evidence/spread.jsonl
+            sha256sum evidence/"$label"-*.bin >> evidence/sha256.txt
+            rm evidence/"$label"-*.bin
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parallel-stability-${{ matrix.version.name }}
+          path: evidence/

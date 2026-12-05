@@ -89,7 +89,7 @@ fn main() {
     assert_eq!(a.len(),6,"MODE PARTICLES N STEPS OUTPUT");
     let run = || run(&a[1],a[2].parse().unwrap(),a[3].parse().unwrap(),a[4].parse().unwrap(),&a[5]);
     #[cfg(feature="parallel")]
-    rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap().install(run);
+    rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap().install(run);
     #[cfg(not(feature="parallel"))]
     run();
 }

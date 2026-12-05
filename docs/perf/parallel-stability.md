@@ -1,0 +1,3 @@
+# Controlled four-worker trajectory stability
+
+Separate from strict single-worker bit identity. Exact stock and combined production sources; six previously stable fixtures, four independently scheduled runs each variant, 4 Rayon workers, Six fixtures times 8 runs = 48 per Salva version, 96 total. Hard checks: finite state, population preserved, no excluded samples, valid volumes, fixed static sample count, zero escapes in all controlled runs. Report final position and velocity RMS spread for stock-stock, candidate-candidate and stock-candidate pairs; no assertion of multiworker bit identity or arbitrary chaotic scene equivalence. Original leaking dense basin remains a separate diagnostic, not overwritten by this test. No runtime changes; research qualification only.
