@@ -1,0 +1,109 @@
+name: Boundary dispatch candidate comparison
+on:
+  push:
+    branches: [perf/boundary-dispatch-lab-001]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  numerical:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [salva2d, salva3d, salva2d-f64, salva3d-f64]
+        variant:
+          - {name: control, ref: 0733a9f420f408d0912564aa3f021b51a4cfa844}
+          - {name: threshold, ref: f9e464941ebad8fe7cdd137875a046430853bcd3}
+          - {name: flatten, ref: 8414f60b8e702ca56e862af167a728c49c775367}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.variant.ref }}
+      - name: Numerical reference and ordinary tests
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          cargo generate-lockfile
+          for features in rapier rapier,parallel rapier,parallel,profiling; do
+            cargo test --locked --lib -p "$PACKAGE" --features "$features"
+          done
+  comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mode: static_dense, particles: 1000, counts: '4 16 64 256 1024 2048', threads: '1 2 4 default'}
+          - {mode: static_dense, particles: 7000, counts: '4 16 64 256 1024 2048', threads: '1 4'}
+          - {mode: static, particles: 1000, counts: '4 2048', threads: '4'}
+          - {mode: dynamic, particles: 1000, counts: '4 256 1024', threads: '4'}
+          - {mode: excluded, particles: 1000, counts: '4 1024 2048', threads: '4'}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0733a9f420f408d0912564aa3f021b51a4cfa844
+          path: control
+      - uses: actions/checkout@v4
+        with:
+          ref: f9e464941ebad8fe7cdd137875a046430853bcd3
+          path: threshold
+      - uses: actions/checkout@v4
+        with:
+          ref: 8414f60b8e702ca56e862af167a728c49c775367
+          path: flatten
+      - name: Build exact variants against one dependency lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            rustc -Vv
+            cargo -V
+            lscpu
+            nproc
+            for variant in control threshold flatten; do
+              echo "$variant $(git -C "$variant" rev-parse HEAD)"
+            done
+          } | tee evidence/machine.txt
+          (cd control && cargo generate-lockfile)
+          cp control/Cargo.lock evidence/Cargo.lock
+          cp control/Cargo.lock threshold/Cargo.lock
+          cp control/Cargo.lock flatten/Cargo.lock
+          for variant in control threshold flatten; do
+            cargo build --locked --manifest-path "$variant/Cargo.toml" --target-dir "$variant-target" --release -p salva2d --features rapier,parallel,profiling --example boundary_count
+          done
+      - name: Measure interleaved matched variants
+        shell: bash
+        env:
+          MODE: ${{ matrix.mode }}
+          PARTICLES: ${{ matrix.particles }}
+          COUNTS: ${{ matrix.counts }}
+          THREADS: ${{ matrix.threads }}
+        run: |
+          set -euo pipefail
+          echo "variant,repeat,mode,particles,tiles,boundaries,threads,parallel,warmup,steps,mean_ms,p95_ms,mean_samples,min_samples,max_samples,mean_contacts,mean_empty_boundaries,mean_substeps,max_escaped_particles" > evidence/comparison.csv
+          echo "variant,repeat,record,mode,particles,tiles,threads,phase,mean_ms" > evidence/phases.csv
+          for n in $COUNTS; do
+            for threads in $THREADS; do
+              for repeat in 1 2; do
+                if [ "$repeat" = 1 ]; then variants="control threshold flatten"; else variants="flatten threshold control"; fi
+                for variant in $variants; do
+                  "$variant-target/release/examples/boundary_count" "$n" "$PARTICLES" "$MODE" "$threads" 60 200 2> evidence/stderr.tmp | sed "s/^/$variant,$repeat,/" | tee -a evidence/comparison.csv
+                  grep '^phase,' evidence/stderr.tmp | sed "s/^/$variant,$repeat,/" | tee -a evidence/phases.csv
+                done
+              done
+            done
+          done
+          rm -f evidence/stderr.tmp
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dispatch-${{ matrix.mode }}-${{ matrix.particles }}
+          path: evidence/
+          if-no-files-found: error
