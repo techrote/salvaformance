@@ -1,0 +1,121 @@
+name: Opt-in phase profiling qualification
+
+on:
+  push:
+    branches:
+      - perf/phase-profiling-001
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cargo fmt --all
+          git diff --exit-code
+  dimension-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [salva2d, salva3d, salva2d-f64, salva3d-f64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test all profiling and parallel combinations
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          rustc -Vv
+          cargo generate-lockfile
+          for features in rapier rapier,parallel rapier,profiling rapier,parallel,profiling; do
+            cargo test --locked --lib -p "$PACKAGE" --features "$features"
+          done
+      - name: Clippy profiling on and off
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          for features in rapier rapier,parallel rapier,profiling rapier,parallel,profiling; do
+            cargo clippy --locked --lib -p "$PACKAGE" --features "$features" -- -D warnings
+          done
+  matched-profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 45b9740192477cd5d70d8413f20d9771713c8891
+          path: control
+      - name: Build baseline, profiling-off and profiling-on
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            git rev-parse HEAD
+            git -C control rev-parse HEAD
+            rustc -Vv
+            cargo -V
+            lscpu
+            nproc
+          } > evidence/machine.txt
+          cargo generate-lockfile
+          (cd control && cargo generate-lockfile)
+          cp Cargo.lock evidence/candidate.lock
+          cp control/Cargo.lock evidence/control.lock
+          python3 - <<'PY'
+          import tomllib
+          def packages(path):
+              with open(path, "rb") as f:
+                  return {(x["name"], x["version"], x.get("source"), x.get("checksum")) for x in tomllib.load(f)["package"] if x.get("source")}
+          baseline = packages("control/Cargo.lock")
+          candidate = packages("Cargo.lock")
+          missing = baseline - candidate
+          extra = candidate - baseline
+          print("Removed/changed external packages:", sorted(missing))
+          print("Additional external packages:", sorted(extra))
+          if missing:
+              raise SystemExit("dependency resolution drifted; matched comparison refused")
+          PY
+          cargo build --manifest-path control/Cargo.toml --locked --target-dir control-target --release -p salva2d --features rapier,parallel --example boundary_count
+          cargo build --locked --target-dir off-target --release -p salva2d --features rapier,parallel --example boundary_count
+          cargo build --locked --target-dir on-target --release -p salva2d --features rapier,parallel,profiling --example boundary_count
+      - name: Measure matched workloads and collect split timings
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "variant,repeat,mode,particles,tiles,boundaries,threads,parallel,warmup,steps,mean_ms,p95_ms,mean_samples,min_samples,max_samples,mean_contacts,mean_empty_boundaries,mean_substeps,max_escaped_particles" > evidence/matched.csv
+          echo "record,mode,particles,tiles,threads,phase,mean_ms" > evidence/phases.csv
+          for mode in static dynamic excluded; do
+            for n in 4 256 1024; do
+              for repeat in 1 2; do
+                if [ "$repeat" -eq 1 ]; then variants="control off on"; else variants="on off control"; fi
+                for variant in $variants; do
+                  "$variant-target/release/examples/boundary_count" "$n" 1000 "$mode" 4 60 200 2> evidence/stderr.tmp | sed "s/^/$variant,$repeat,/" | tee -a evidence/matched.csv
+                  if [ "$variant" = on ]; then
+                    grep '^phase,' evidence/stderr.tmp | tee -a evidence/phases.csv
+                  else
+                    test ! -s evidence/stderr.tmp
+                  fi
+                done
+              done
+            done
+          done
+          rm -f evidence/stderr.tmp
+          test "$(wc -l < evidence/matched.csv)" -eq 55
+          test "$(wc -l < evidence/phases.csv)" -eq 235
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: matched-phase-profile
+          path: evidence/
+          if-no-files-found: error
