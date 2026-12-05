@@ -129,35 +129,6 @@ where
         self.max_divergence_error = parameters.max_divergence_error;
     }
 
-    fn compute_boundary_volumes(
-        &mut self,
-        boundary_boundary_contacts: &[ParticlesContacts],
-        boundaries: &mut [Boundary],
-    ) {
-        for boundary_id in 0..boundaries.len() {
-            par_iter_mut!(boundaries[boundary_id].volumes)
-                .enumerate()
-                .for_each(|(i, volume)| {
-                    let mut denominator = na::zero::<Real>();
-
-                    for c in boundary_boundary_contacts[boundary_id]
-                        .particle_contacts(i)
-                        .read()
-                        .unwrap()
-                        .iter()
-                    {
-                        denominator += c.weight;
-                    }
-
-                    if denominator.is_zero() {
-                        *volume = na::zero();
-                    } else {
-                        *volume = na::one::<Real>() / denominator;
-                    }
-                })
-        }
-    }
-
     fn compute_predicted_densities(
         &mut self,
         timestep: &TimestepManager,
@@ -615,7 +586,7 @@ where
         counters: &mut SolverCounters,
     ) {
         counters.boundary_volume_time.resume();
-        self.compute_boundary_volumes(&contact_manager.boundary_boundary_contacts, boundaries);
+        helper::compute_boundary_volumes(&contact_manager.boundary_boundary_contacts, boundaries);
         counters.boundary_volume_time.pause();
 
         counters.fluid_density_time.resume();

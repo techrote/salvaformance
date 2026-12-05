@@ -1,7 +1,9 @@
-use crate::geometry::ParticlesContacts;
+use crate::geometry::{Contact, ParticlesContacts};
 use crate::kernel::Kernel;
 use crate::math::Real;
 use crate::object::{Boundary, Fluid};
+use num::Zero;
+use std::sync::RwLock;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -48,20 +50,77 @@ pub fn update_boundary_contacts<KernelDensity: Kernel, KernelGradient: Kernel>(
     boundary_boundary_contacts: &mut [ParticlesContacts],
     boundaries: &[Boundary],
 ) {
-    for contacts in boundary_boundary_contacts.iter_mut() {
-        par_iter_mut!(contacts.contacts_mut()).for_each(|contacts| {
-            for c in contacts.get_mut().unwrap() {
-                let bound1 = &boundaries[c.i_model];
-                let bound2 = &boundaries[c.j_model];
+    debug_assert_eq!(boundary_boundary_contacts.len(), boundaries.len());
+    let update = |contacts: &mut RwLock<Vec<Contact>>| {
+        for c in contacts.get_mut().unwrap() {
+            let bound1 = &boundaries[c.i_model];
+            let bound2 = &boundaries[c.j_model];
+            let pi = bound1.positions[c.i];
+            let pj = bound2.positions[c.j];
+            c.weight = KernelDensity::points_apply(&pi, &pj, kernel_radius);
+            c.gradient = KernelGradient::points_apply_diff1(&pi, &pj, kernel_radius);
+        }
+    };
+    #[cfg(feature = "parallel")]
+    boundary_boundary_contacts
+        .par_iter_mut()
+        .zip(boundaries.par_iter())
+        .filter(|(_, boundary)| !boundary.positions.is_empty())
+        .flat_map(|(contacts, _)| contacts.contacts_mut().par_iter_mut())
+        .for_each(update);
 
-                let pi = bound1.positions[c.i];
-                let pj = bound2.positions[c.j];
+    #[cfg(not(feature = "parallel"))]
+    boundary_boundary_contacts
+        .iter_mut()
+        .zip(boundaries)
+        .filter(|(_, boundary)| !boundary.positions.is_empty())
+        .flat_map(|(contacts, _)| contacts.contacts_mut())
+        .for_each(update);
+}
 
-                c.weight = KernelDensity::points_apply(&pi, &pj, kernel_radius);
-                c.gradient = KernelGradient::points_apply_diff1(&pi, &pj, kernel_radius);
-            }
+pub fn compute_boundary_volumes(
+    boundary_boundary_contacts: &[ParticlesContacts],
+    boundaries: &mut [Boundary],
+) {
+    debug_assert_eq!(boundary_boundary_contacts.len(), boundaries.len());
+    let update = |(contacts, i, volume): (&ParticlesContacts, usize, &mut Real)| {
+        let mut denominator = na::zero::<Real>();
+        for c in contacts.particle_contacts(i).read().unwrap().iter() {
+            denominator += c.weight;
+        }
+        if denominator.is_zero() {
+            *volume = na::zero();
+        } else {
+            *volume = na::one::<Real>() / denominator;
+        }
+    };
+    #[cfg(feature = "parallel")]
+    boundaries
+        .par_iter_mut()
+        .zip(boundary_boundary_contacts.par_iter())
+        .filter(|(boundary, _)| !boundary.positions.is_empty())
+        .flat_map(|(boundary, contacts)| {
+            boundary
+                .volumes
+                .par_iter_mut()
+                .enumerate()
+                .map(move |(i, volume)| (contacts, i, volume))
         })
-    }
+        .for_each(update);
+
+    #[cfg(not(feature = "parallel"))]
+    boundaries
+        .iter_mut()
+        .zip(boundary_boundary_contacts)
+        .filter(|(boundary, _)| !boundary.positions.is_empty())
+        .flat_map(|(boundary, contacts)| {
+            boundary
+                .volumes
+                .iter_mut()
+                .enumerate()
+                .map(move |(i, volume)| (contacts, i, volume))
+        })
+        .for_each(update);
 }
 
 #[cfg(test)]
