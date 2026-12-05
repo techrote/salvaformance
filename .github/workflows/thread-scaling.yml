@@ -1,0 +1,37 @@
+name: Salva thread scaling and CPU contention
+on:
+  push:
+    branches: [perf/thread-scaling-lab-001]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scaling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mode: static_dense, particles: 1000, count: 1024}
+          - {mode: static_dense, particles: 7000, count: 1024}
+          - {mode: excluded, particles: 1000, count: 2048}
+          - {mode: excluded, particles: 7000, count: 2048}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build instrumented combined candidate and record host
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          { git rev-parse HEAD; lscpu; rustc -Vv; cargo -V; nproc; } | tee evidence/machine.txt
+          cargo generate-lockfile
+          cp Cargo.lock evidence/
+          cargo build --locked --release -p salva2d --features rapier,parallel,profiling --example boundary_count
+      - name: Run bounded contention sweeps
+        run: python tools/thread_scaling.py evidence target/release/examples/boundary_count "${{ matrix.mode }}" "${{ matrix.particles }}" "${{ matrix.count }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scaling-${{ matrix.mode }}-${{ matrix.particles }}
+          path: evidence/
