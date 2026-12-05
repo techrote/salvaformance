@@ -129,35 +129,6 @@ where
         self.max_divergence_error = parameters.max_divergence_error;
     }
 
-    fn compute_boundary_volumes(
-        &mut self,
-        boundary_boundary_contacts: &[ParticlesContacts],
-        boundaries: &mut [Boundary],
-    ) {
-        for boundary_id in 0..boundaries.len() {
-            par_iter_mut!(boundaries[boundary_id].volumes)
-                .enumerate()
-                .for_each(|(i, volume)| {
-                    let mut denominator = na::zero::<Real>();
-
-                    for c in boundary_boundary_contacts[boundary_id]
-                        .particle_contacts(i)
-                        .read()
-                        .unwrap()
-                        .iter()
-                    {
-                        denominator += c.weight;
-                    }
-
-                    if denominator.is_zero() {
-                        *volume = na::zero();
-                    } else {
-                        *volume = na::one::<Real>() / denominator;
-                    }
-                })
-        }
-    }
-
     fn compute_predicted_densities(
         &mut self,
         timestep: &TimestepManager,
@@ -703,7 +674,7 @@ where
         fluids: &[Fluid],
         boundaries: &mut [Boundary],
     ) {
-        self.compute_boundary_volumes(&contact_manager.boundary_boundary_contacts, boundaries);
+        helper::compute_boundary_volumes(&contact_manager.boundary_boundary_contacts, boundaries);
 
         for fluid_id in 0..fluids.len() {
             par_iter_mut!(self.densities[fluid_id])
@@ -777,5 +748,28 @@ where
         self.pressure_solve(timestep, contact_manager, fluids, boundaries);
         self.update_positions(timestep, fluids);
         counters.solver.pressure_resolution_time.pause();
+    }
+}
+
+#[cfg(test)]
+mod boundary_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn volumes_and_densities_match_serial_oracle() {
+        let verify = || {
+            let mut solver = DFSPHSolver::<CubicSplineKernel, CubicSplineKernel>::new();
+            helper::boundary_dispatch_tests::verify(&mut solver, |s| &s.densities);
+        };
+        #[cfg(feature = "parallel")]
+        for threads in [1, 4] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(verify);
+        }
+        #[cfg(not(feature = "parallel"))]
+        verify();
     }
 }
