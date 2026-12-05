@@ -1,0 +1,63 @@
+name: Boundary exact-source trajectory witnesses
+on:
+  push:
+    branches: [perf/boundary-trajectory-lab-001]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trajectory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        version:
+          - {name: '010', control: 51c153e05974836eea17db445e30f1ff64bb5b32, candidate: bf9d35f009b72812d297782a65563fca4df71c71}
+          - {name: '011', control: 34eda88e559248f21e4dbbb5894a7df997d16fb3, candidate: f0232be2fb22e93caf435048369e6492c87f87fd}
+        features: [rapier, 'rapier,parallel']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lab
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.version.control }}
+          path: control
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.version.candidate }}
+          path: candidate
+      - name: Build identical witness against exact source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          { rustc -Vv; lscpu; git -C control rev-parse HEAD; git -C candidate rev-parse HEAD; } | tee evidence/provenance.txt
+          (cd control && cargo generate-lockfile)
+          cp control/Cargo.lock candidate/Cargo.lock
+          cp control/Cargo.lock evidence/
+          for v in control candidate; do
+            mkdir -p "$v/build/salva2d/examples"
+            cp lab/build/salva2d/examples/boundary_trajectory.rs "$v/build/salva2d/examples/"
+            cargo build --locked --manifest-path "$v/Cargo.toml" --target-dir "$v-target" --release -p salva2d --features "${{ matrix.features }}" --example boundary_trajectory
+          done
+      - name: Compare stable-order trajectories including dense and masked fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          for case in 'static 1000 4 120' 'static 1000 2048 120' 'static 7000 16 60' 'static 7000 2048 60' 'excluded 1000 2048 120' 'excluded 7000 2048 60'; do
+            read -r mode count n steps <<< "$case"
+            label="$mode-$count-$n"
+            for v in control candidate; do
+              "$v-target/release/examples/boundary_trajectory" "$mode" "$count" "$n" "$steps" "evidence/$label-$v.bin" | tee -a evidence/results.txt
+            done
+            python lab/tools/verify_boundary_trajectory.py "evidence/$label-control.bin" "evidence/$label-candidate.bin" "$count" "$steps" | tee -a evidence/results.txt
+            sha256sum "evidence/$label-"*.bin >> evidence/sha256.txt
+            rm "evidence/$label-"*.bin
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trajectory-${{ matrix.version.name }}-${{ matrix.features == 'rapier' && 'serial' || 'rayon1' }}
+          path: evidence/

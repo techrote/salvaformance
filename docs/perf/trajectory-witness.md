@@ -1,0 +1,3 @@
+# Exact-source trajectory witness
+
+Stable-order static and single-interacting-collider fixtures compare stock/candidate every frame, all position/velocity scalars, sample/contact/substep/escape counts, finite state and zero escapes. Tested configurations are serial feature-off and Rayon with one worker. This does not assert bit reproducibility of the original multi-worker scene, which has inherited parallel contact insertion and randomized dynamic collider iteration. Independent four-worker repeats remain a separate performance and statistical correctness gate. No library instrumentation or ordering changes.
