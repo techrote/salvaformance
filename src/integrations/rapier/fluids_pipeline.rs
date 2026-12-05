@@ -285,6 +285,16 @@ impl<'a> CouplingManager for ColliderCouplingManager<'a> {
                             .resize(points.len(), na::zero::<math::Real>());
                     }
                     ColliderSampling::DynamicContactSampling => {
+                        // Dynamic boundaries have no samples when no fluid can interact.
+                        // Check before AABB/grid traversal, after clearing old sample state.
+                        // Static samples must still be generated for boundary-boundary volumes.
+                        if !fluids.iter().any(|fluid| {
+                            fluid.interaction_groups.test(boundary.interaction_groups)
+                        }) {
+                            boundary.clear_forces(true);
+                            continue;
+                        }
+
                         let prediction = h * na::convert::<_, math::Real>(0.5);
                         let margin = particle_radius * na::convert::<_, math::Real>(0.1);
                         let collider_pos = collider.position();
