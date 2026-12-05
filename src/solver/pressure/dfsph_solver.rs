@@ -850,3 +850,26 @@ where
         self.update_positions(timestep, fluids);
     }
 }
+
+#[cfg(test)]
+mod boundary_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn volumes_and_densities_match_serial_oracle() {
+        let verify = || {
+            let mut solver = DFSPHSolver::<CubicSplineKernel, CubicSplineKernel>::new();
+            helper::boundary_dispatch_tests::verify(&mut solver, |s| &s.densities);
+        };
+        #[cfg(feature = "parallel")]
+        for threads in [1, 4] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(verify);
+        }
+        #[cfg(not(feature = "parallel"))]
+        verify();
+    }
+}

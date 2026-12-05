@@ -18,6 +18,7 @@ const DT: f32 = 1.0 / 120.0;
 enum Sampling {
     Dynamic,
     Static,
+    StaticDense,
     Excluded,
 }
 
@@ -25,7 +26,7 @@ fn add_basin(
     pipeline: &mut FluidsPipeline,
     colliders: &mut ColliderSet,
     n: usize,
-    static_sampling: bool,
+    sampling: Sampling,
     groups: InteractionGroups,
 ) {
     // The floor gets N/2 segments; each wall N/4. No gaps or overlapping interiors.
@@ -49,7 +50,16 @@ fn add_basin(
         let segment = length / count as f32;
         // Sample globally at fixed spacing, then assign each sample to exactly one tile.
         // This keeps the static sample count and surface geometry independent of N.
-        let sample_count = (length / (2.0 * RADIUS)).round() as usize;
+        let sample_count = match sampling {
+            Sampling::StaticDense => {
+                if horizontal {
+                    772
+                } else {
+                    514
+                }
+            }
+            _ => (length / (2.0 * RADIUS)).round() as usize,
+        };
         for i in 0..count {
             let along = -length / 2.0 + (i as f32 + 0.5) * segment;
             let offset = if horizontal {
@@ -71,7 +81,7 @@ fn add_basin(
             let boundary = pipeline
                 .liquid_world
                 .add_boundary(Boundary::new(Vec::new(), groups));
-            let sampling = if static_sampling {
+            let sampling = if matches!(sampling, Sampling::Static | Sampling::StaticDense) {
                 let mut samples = Vec::new();
                 for j in 0..sample_count {
                     // Integer assignment avoids rounding ambiguities at tile seams.
@@ -119,11 +129,12 @@ fn run(n: usize, particles: usize, mode: Sampling, warmup: usize, steps: usize, 
     }
     let fluid_handle = pipeline.liquid_world.add_fluid(fluid);
     match mode {
-        Sampling::Dynamic => add_basin(&mut pipeline, &mut colliders, n, false, active),
-        Sampling::Static => add_basin(&mut pipeline, &mut colliders, n, true, active),
+        Sampling::Dynamic | Sampling::Static | Sampling::StaticDense => {
+            add_basin(&mut pipeline, &mut colliders, n, mode, active);
+        }
         Sampling::Excluded => {
-            add_basin(&mut pipeline, &mut colliders, 4, false, active);
-            add_basin(&mut pipeline, &mut colliders, n, false, excluded);
+            add_basin(&mut pipeline, &mut colliders, 4, Sampling::Dynamic, active);
+            add_basin(&mut pipeline, &mut colliders, n, Sampling::Dynamic, excluded);
         }
     }
     let gravity = RapierVector::new(0.0, -9.81);
@@ -189,6 +200,9 @@ fn run(n: usize, particles: usize, mode: Sampling, warmup: usize, steps: usize, 
                 "invalid boundary volume"
             );
         }
+        if matches!(mode, Sampling::StaticDense) {
+            assert_eq!(count, 1800, "static-dense workload must hold sample count constant");
+        }
         min_samples = min_samples.min(count);
         max_samples = max_samples.max(count);
         samples += count;
@@ -208,6 +222,7 @@ fn run(n: usize, particles: usize, mode: Sampling, warmup: usize, steps: usize, 
     let name = match mode {
         Sampling::Dynamic => "dynamic",
         Sampling::Static => "static",
+        Sampling::StaticDense => "static_dense",
         Sampling::Excluded => "excluded",
     };
     println!("{name},{particles},{n},{},{threads},{},{warmup},{steps},{mean:.6},{p95:.6},{:.3},{min_samples},{max_samples},{:.3},{:.3},{:.3},{escaped}",
@@ -248,13 +263,14 @@ fn main() {
     assert_eq!(
         args.len(),
         7,
-        "usage: boundary_count N PARTICLES dynamic|static|excluded THREADS|default WARMUP STEPS"
+        "usage: boundary_count N PARTICLES dynamic|static|static_dense|excluded THREADS|default WARMUP STEPS"
     );
     let n: usize = args[1].parse().unwrap();
     let particles: usize = args[2].parse().unwrap();
     let mode = match args[3].as_str() {
         "dynamic" => Sampling::Dynamic,
         "static" => Sampling::Static,
+        "static_dense" => Sampling::StaticDense,
         "excluded" => Sampling::Excluded,
         _ => panic!("unknown sampling mode"),
     };
