@@ -51,6 +51,31 @@ pub trait PressureSolver {
         boundaries: &mut [Boundary],
     );
 
+    /// Evaluate kernels and, for solvers supporting it, collect split phase timings.
+    #[cfg(feature = "profiling")]
+    fn evaluate_kernels_profiled(
+        &mut self,
+        kernel_radius: Real,
+        contact_manager: &mut ContactManager,
+        fluids: &[Fluid],
+        boundaries: &[Boundary],
+        _counters: &mut crate::counters::SolverCounters,
+    ) {
+        self.evaluate_kernels(kernel_radius, contact_manager, fluids, boundaries);
+    }
+
+    /// Compute densities and, for solvers supporting it, collect split phase timings.
+    #[cfg(feature = "profiling")]
+    fn compute_densities_profiled(
+        &mut self,
+        contact_manager: &ContactManager,
+        fluids: &[Fluid],
+        boundaries: &mut [Boundary],
+        _counters: &mut crate::counters::SolverCounters,
+    ) {
+        self.compute_densities(contact_manager, fluids, boundaries);
+    }
+
     /// Solves pressure and non-pressure force for the given fluids and boundaries.
     ///
     /// Both `self.init_with_fluids` and `self.init_with_boundaries` must be called before this

@@ -5,7 +5,7 @@ use rayon::prelude::*;
 
 use num::Zero;
 
-use crate::counters::Counters;
+use crate::counters::{Counters, SolverCounters};
 use crate::geometry::{ContactManager, ParticlesContacts};
 use crate::kernel::{CubicSplineKernel, Kernel};
 use crate::math::{Real, Vector};
@@ -472,6 +472,78 @@ where
                 })
         }
     }
+
+    fn evaluate_kernels_impl(
+        &mut self,
+        kernel_radius: Real,
+        contact_manager: &mut ContactManager,
+        fluids: &[Fluid],
+        boundaries: &[Boundary],
+        counters: &mut SolverCounters,
+    ) {
+        counters.fluid_kernel_time.resume();
+        helper::update_fluid_contacts::<KernelDensity, KernelGradient>(
+            kernel_radius,
+            &mut contact_manager.fluid_fluid_contacts,
+            &mut contact_manager.fluid_boundary_contacts,
+            fluids,
+            boundaries,
+        );
+        counters.fluid_kernel_time.pause();
+
+        counters.boundary_kernel_time.resume();
+        helper::update_boundary_contacts::<KernelDensity, KernelGradient>(
+            kernel_radius,
+            &mut contact_manager.boundary_boundary_contacts,
+            boundaries,
+        );
+        counters.boundary_kernel_time.pause();
+    }
+
+    fn compute_densities_impl(
+        &mut self,
+        contact_manager: &ContactManager,
+        fluids: &[Fluid],
+        boundaries: &mut [Boundary],
+        counters: &mut SolverCounters,
+    ) {
+        counters.boundary_volume_time.resume();
+        self.compute_boundary_volumes(&contact_manager.boundary_boundary_contacts, boundaries);
+        counters.boundary_volume_time.pause();
+
+        counters.fluid_density_time.resume();
+
+        for fluid_id in 0..fluids.len() {
+            par_iter_mut!(self.densities[fluid_id])
+                .enumerate()
+                .for_each(|(i, density)| {
+                    *density = na::zero::<Real>();
+
+                    for c in contact_manager.fluid_fluid_contacts[fluid_id]
+                        .particle_contacts(i)
+                        .read()
+                        .unwrap()
+                        .iter()
+                    {
+                        *density += fluids[c.j_model].particle_mass(c.j) * c.weight;
+                    }
+
+                    for c in contact_manager.fluid_boundary_contacts[fluid_id]
+                        .particle_contacts(i)
+                        .read()
+                        .unwrap()
+                        .iter()
+                    {
+                        *density += boundaries[c.j_model].volumes[c.j]
+                            * fluids[c.i_model].density0
+                            * c.weight;
+                    }
+
+                    assert!(!density.is_zero());
+                })
+        }
+        counters.fluid_density_time.pause();
+    }
 }
 
 impl<KernelDensity, KernelGradient> PressureSolver for IISPHSolver<KernelDensity, KernelGradient>
@@ -589,19 +661,25 @@ where
         fluids: &[Fluid],
         boundaries: &[Boundary],
     ) {
-        helper::update_fluid_contacts::<KernelDensity, KernelGradient>(
+        self.evaluate_kernels_impl(
             kernel_radius,
-            &mut contact_manager.fluid_fluid_contacts,
-            &mut contact_manager.fluid_boundary_contacts,
+            contact_manager,
             fluids,
             boundaries,
+            &mut SolverCounters::new(),
         );
+    }
 
-        helper::update_boundary_contacts::<KernelDensity, KernelGradient>(
-            kernel_radius,
-            &mut contact_manager.boundary_boundary_contacts,
-            boundaries,
-        );
+    #[cfg(feature = "profiling")]
+    fn evaluate_kernels_profiled(
+        &mut self,
+        kernel_radius: Real,
+        contact_manager: &mut ContactManager,
+        fluids: &[Fluid],
+        boundaries: &[Boundary],
+        counters: &mut SolverCounters,
+    ) {
+        self.evaluate_kernels_impl(kernel_radius, contact_manager, fluids, boundaries, counters);
     }
 
     fn compute_densities(
@@ -610,37 +688,23 @@ where
         fluids: &[Fluid],
         boundaries: &mut [Boundary],
     ) {
-        self.compute_boundary_volumes(&contact_manager.boundary_boundary_contacts, boundaries);
+        self.compute_densities_impl(
+            contact_manager,
+            fluids,
+            boundaries,
+            &mut SolverCounters::new(),
+        );
+    }
 
-        for fluid_id in 0..fluids.len() {
-            par_iter_mut!(self.densities[fluid_id])
-                .enumerate()
-                .for_each(|(i, density)| {
-                    *density = na::zero::<Real>();
-
-                    for c in contact_manager.fluid_fluid_contacts[fluid_id]
-                        .particle_contacts(i)
-                        .read()
-                        .unwrap()
-                        .iter()
-                    {
-                        *density += fluids[c.j_model].particle_mass(c.j) * c.weight;
-                    }
-
-                    for c in contact_manager.fluid_boundary_contacts[fluid_id]
-                        .particle_contacts(i)
-                        .read()
-                        .unwrap()
-                        .iter()
-                    {
-                        *density += boundaries[c.j_model].volumes[c.j]
-                            * fluids[c.i_model].density0
-                            * c.weight;
-                    }
-
-                    assert!(!density.is_zero());
-                })
-        }
+    #[cfg(feature = "profiling")]
+    fn compute_densities_profiled(
+        &mut self,
+        contact_manager: &ContactManager,
+        fluids: &[Fluid],
+        boundaries: &mut [Boundary],
+        counters: &mut SolverCounters,
+    ) {
+        self.compute_densities_impl(contact_manager, fluids, boundaries, counters);
     }
 
     fn step(
@@ -653,6 +717,7 @@ where
         fluids: &mut [Fluid],
         boundaries: &[Boundary],
     ) {
+        counters.solver.non_pressure_resolution_time.resume();
         self.predict_advection(
             timestep,
             kernel_radius,
@@ -661,6 +726,8 @@ where
             fluids,
             boundaries,
         );
+        counters.solver.non_pressure_resolution_time.pause();
+
         timestep.advance(fluids);
         self.integrate_and_clear_accelerations(timestep, fluids);
 

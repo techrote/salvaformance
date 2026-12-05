@@ -126,6 +126,7 @@ impl LiquidWorld {
 
             self.solver.init_with_boundaries(self.boundaries.as_slice());
 
+            self.counters.stages.contact_computation_time.resume();
             self.contact_manager.update_contacts(
                 &mut self.counters,
                 self.h,
@@ -135,22 +136,45 @@ impl LiquidWorld {
             );
 
             self.counters.cd.ncontacts = self.contact_manager.ncontacts();
+            self.counters.stages.contact_computation_time.pause();
             self.counters.stages.collision_detection_time.pause();
 
             self.counters.stages.solver_time.resume();
+            self.counters.stages.kernel_evaluation_time.resume();
+            #[cfg(not(feature = "profiling"))]
             self.solver.evaluate_kernels(
                 self.h,
                 &mut self.contact_manager,
                 self.fluids.as_slice(),
                 self.boundaries.as_slice(),
             );
+            #[cfg(feature = "profiling")]
+            self.solver.evaluate_kernels_profiled(
+                self.h,
+                &mut self.contact_manager,
+                self.fluids.as_slice(),
+                self.boundaries.as_slice(),
+                &mut self.counters.solver,
+            );
+            self.counters.stages.kernel_evaluation_time.pause();
 
+            self.counters.stages.density_computation_time.resume();
+            #[cfg(not(feature = "profiling"))]
             self.solver.compute_densities(
                 &self.contact_manager,
                 self.fluids.as_slice(),
                 self.boundaries.as_mut_slice(),
             );
+            #[cfg(feature = "profiling")]
+            self.solver.compute_densities_profiled(
+                &self.contact_manager,
+                self.fluids.as_slice(),
+                self.boundaries.as_mut_slice(),
+                &mut self.counters.solver,
+            );
+            self.counters.stages.density_computation_time.pause();
 
+            self.counters.stages.pressure_solver_time.resume();
             self.solver.step(
                 &mut self.counters,
                 &mut self.timestep_manager,
@@ -161,11 +185,15 @@ impl LiquidWorld {
                 self.boundaries.as_slice(),
             );
 
+            self.counters.stages.pressure_solver_time.pause();
+
+            self.counters.stages.force_transmission_time.resume();
             coupling.transmit_forces(
                 &self.timestep_manager,
                 &self.boundaries,
                 self.boundary_force_coefficient,
             );
+            self.counters.stages.force_transmission_time.pause();
             self.counters.stages.solver_time.pause();
         }
 

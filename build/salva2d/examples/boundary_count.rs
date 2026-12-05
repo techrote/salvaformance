@@ -82,6 +82,8 @@ fn add_basin(
 
 fn run(n: usize, particles: usize, mode: Sampling, warmup: usize, steps: usize, threads: usize) {
     let mut pipeline = FluidsPipeline::new(RADIUS, 2.0);
+    #[cfg(feature = "profiling")]
+    pipeline.liquid_world.counters.enable();
     let mut colliders = ColliderSet::new();
     let mut bodies = RigidBodySet::new();
     let active = InteractionGroups::new(Group::GROUP_1, Group::GROUP_1);
@@ -111,6 +113,8 @@ fn run(n: usize, particles: usize, mode: Sampling, warmup: usize, steps: usize, 
     let mut escaped = 0usize;
     let mut max_samples = 0usize;
     let mut min_samples = usize::MAX;
+    #[cfg(feature = "profiling")]
+    let mut phase_totals = [0.0; 13];
     for step in 0..warmup + steps {
         let start = Instant::now();
         pipeline.step(&gravity, DT, &colliders, &mut bodies);
@@ -123,6 +127,24 @@ fn run(n: usize, particles: usize, mode: Sampling, warmup: usize, steps: usize, 
             continue;
         }
         times.push(elapsed);
+        #[cfg(feature = "profiling")]
+        for (total, time) in phase_totals.iter_mut().zip([
+            world.counters.cd.grid_insertion_time.time(),
+            world.counters.cd.boundary_update_time.time(),
+            world.counters.stages.contact_computation_time.time(),
+            world.counters.solver.fluid_kernel_time.time(),
+            world.counters.solver.boundary_kernel_time.time(),
+            world.counters.solver.boundary_volume_time.time(),
+            world.counters.solver.fluid_density_time.time(),
+            world.counters.solver.non_pressure_resolution_time.time(),
+            world.counters.solver.pressure_resolution_time.time(),
+            world.counters.solver.divergence_resolution_time.time(),
+            world.counters.stages.pressure_solver_time.time(),
+            world.counters.stages.force_transmission_time.time(),
+            world.counters.step_time.time(),
+        ]) {
+            *total += time;
+        }
         let mut count = 0;
         for boundary in world.boundaries().as_slice() {
             count += boundary.positions.len();
@@ -154,6 +176,13 @@ fn run(n: usize, particles: usize, mode: Sampling, warmup: usize, steps: usize, 
         contacts as f64 / steps as f64,
         empty as f64 / steps as f64,
         substeps as f64 / steps as f64);
+    #[cfg(feature = "profiling")]
+    {
+        let names = ["grid", "boundary_update", "contacts", "fluid_kernels", "boundary_kernels", "boundary_volumes", "fluid_density", "nonpressure", "pressure", "divergence", "solver_step", "transmit", "total"];
+        for (phase, total) in names.iter().zip(phase_totals) {
+            eprintln!("phase,{name},{particles},{n},{threads},{phase},{:.6}", total * 1000.0 / steps as f64);
+        }
+    }
 }
 
 fn main() {

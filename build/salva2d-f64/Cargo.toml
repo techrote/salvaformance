@@ -20,6 +20,7 @@ default = [ "dim2", "f64" ]
 dim2 = [ ]
 f64 = [ ]
 parallel = [ "rayon" ]
+profiling = [ "dep:web-time" ]
 sampling = [ "rapier" ]
 rapier = [ "parry", "rapier2d-f64" ]
 rapier-testbed = [ "rapier", "rapier_testbed2d-f64", "kiss3d" ]
@@ -37,6 +38,7 @@ path = "../../src/lib.rs"
 required-features = [ "dim2", "f64" ]
 
 [dependencies]
+web-time = { version = "1", optional = true }
 approx = "0.5"
 num-traits = "0.2"
 fnv = "1.0"
