@@ -1,7 +1,9 @@
-use crate::geometry::ParticlesContacts;
+use crate::geometry::{Contact, ParticlesContacts};
 use crate::kernel::Kernel;
 use crate::math::Real;
 use crate::object::{Boundary, Fluid};
+use num::Zero;
+use std::sync::RwLock;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -48,19 +50,68 @@ pub fn update_boundary_contacts<KernelDensity: Kernel, KernelGradient: Kernel>(
     boundary_boundary_contacts: &mut [ParticlesContacts],
     boundaries: &[Boundary],
 ) {
-    for contacts in boundary_boundary_contacts.iter_mut() {
-        par_iter_mut!(contacts.contacts_mut()).for_each(|contacts| {
-            for c in contacts.get_mut().unwrap() {
-                let bound1 = &boundaries[c.i_model];
-                let bound2 = &boundaries[c.j_model];
+    debug_assert_eq!(boundary_boundary_contacts.len(), boundaries.len());
+    let update = |contacts: &mut RwLock<Vec<Contact>>| {
+        for c in contacts.get_mut().unwrap() {
+            let bound1 = &boundaries[c.i_model];
+            let bound2 = &boundaries[c.j_model];
+            let pi = bound1.positions[c.i];
+            let pj = bound2.positions[c.j];
+            c.weight = KernelDensity::points_apply(&pi, &pj, kernel_radius);
+            c.gradient = KernelGradient::points_apply_diff1(&pi, &pj, kernel_radius);
+        }
+    };
+    for (contacts, boundary) in boundary_boundary_contacts.iter_mut().zip(boundaries) {
+        if boundary.positions.is_empty() {
+            continue;
+        }
+        #[cfg(feature = "parallel")]
+        if boundary.positions.len() >= MIN_PARALLEL_BOUNDARY_POINTS {
+            contacts.contacts_mut().par_iter_mut().for_each(update);
+            continue;
+        }
+        contacts.contacts_mut().iter_mut().for_each(update);
+    }
+}
 
-                let pi = bound1.positions[c.i];
-                let pj = bound2.positions[c.j];
+// Avoid paying a Rayon launch for a boundary containing only a few points.
+#[cfg(feature = "parallel")]
+const MIN_PARALLEL_BOUNDARY_POINTS: usize = 128;
 
-                c.weight = KernelDensity::points_apply(&pi, &pj, kernel_radius);
-                c.gradient = KernelGradient::points_apply_diff1(&pi, &pj, kernel_radius);
-            }
-        })
+pub fn compute_boundary_volumes(
+    boundary_boundary_contacts: &[ParticlesContacts],
+    boundaries: &mut [Boundary],
+) {
+    debug_assert_eq!(boundary_boundary_contacts.len(), boundaries.len());
+    let update = |(contacts, i, volume): (&ParticlesContacts, usize, &mut Real)| {
+        let mut denominator = na::zero::<Real>();
+        for c in contacts.particle_contacts(i).read().unwrap().iter() {
+            denominator += c.weight;
+        }
+        if denominator.is_zero() {
+            *volume = na::zero();
+        } else {
+            *volume = na::one::<Real>() / denominator;
+        }
+    };
+    for (boundary, contacts) in boundaries.iter_mut().zip(boundary_boundary_contacts) {
+        if boundary.positions.is_empty() {
+            continue;
+        }
+        #[cfg(feature = "parallel")]
+        if boundary.positions.len() >= MIN_PARALLEL_BOUNDARY_POINTS {
+            boundary
+                .volumes
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(i, volume)| update((contacts, i, volume)));
+            continue;
+        }
+        boundary
+            .volumes
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, volume)| update((contacts, i, volume)));
     }
 }
 
