@@ -1,0 +1,3 @@
+# Independent minimal patch candidates
+
+Both start at stock 34eda88e559248f21e4dbbb5894a7df997d16fb3. Dispatch c7dcd8b6a978abea1d3414a1a256c6370c6901f1, dynamic group skip 668a60319806f330220fb1fd71d1aa7407ffdd5b. The branches contain only production changes and relevant numerical tests copied from the clean combined candidate, no profiling, benchmark, workflow, environment switches or experimental behaviour. The lab branch contains independent qualification. Strict inherited Clippy remains a blocker; owner review required before any upstream publication. Separate exact-source qualification and previous comparative performance evidence must accompany drafts.

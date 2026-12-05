@@ -1,0 +1,33 @@
+name: Independent minimal Salva patch qualification
+on:
+  push:
+    branches: [perf/upstream-independent-lab-001]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [salva2d, salva2d-f64, salva3d, salva3d-f64]
+        variant:
+          - {name: dispatch, ref: c7dcd8b6a978abea1d3414a1a256c6370c6901f1}
+          - {name: group-skip, ref: 668a60319806f330220fb1fd71d1aa7407ffdd5b}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.variant.ref }}
+      - name: Format and exact-source numerical tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          cargo fmt --all -- --check
+          cargo generate-lockfile
+          for features in rapier rapier,parallel; do
+            cargo test --locked --lib -p "${{ matrix.package }}" --features "$features"
+          done
+      - name: Strict lint (do not suppress baseline diagnostics)
+        run: cargo clippy --locked -p "${{ matrix.package }}" --lib --features rapier,parallel -- -D warnings
