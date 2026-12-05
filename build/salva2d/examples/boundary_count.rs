@@ -109,6 +109,17 @@ fn add_basin(
 
 fn run(n: usize, particles: usize, mode: Sampling, warmup: usize, steps: usize, threads: usize) {
     let mut pipeline = FluidsPipeline::new(RADIUS, 2.0);
+    let mut colliders = ColliderSet::new();
+    let mut bodies = RigidBodySet::new();
+    let active = InteractionGroups::new(Group::GROUP_1, Group::GROUP_1);
+    let excluded = InteractionGroups::new(Group::GROUP_2, Group::GROUP_2);
+    let points = (0..particles)
+        .map(|i| {
+            Vector::new(
+                (i % 100) as f32 * 2.0 * RADIUS - 4.95,
+                (i / 100) as f32 * 2.0 * RADIUS + 0.25,
+            )
+        })
         .collect();
     let mut fluid = Fluid::new(points, RADIUS, 1000.0, active);
     for (position, velocity) in fluid.positions.iter().zip(&mut fluid.velocities) {
