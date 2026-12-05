@@ -1,0 +1,33 @@
+name: Clean boundary patch verification
+on:
+  push:
+    branches: [perf/boundary-clean-001]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  numerical-and-format:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [salva2d, salva2d-f64, salva3d, salva3d-f64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify minimal source and format
+        run: |
+          git rev-parse HEAD
+          cargo fmt --all -- --check
+      - name: Numerical tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo generate-lockfile
+          for features in rapier rapier,parallel; do
+            cargo test --locked --lib -p "${{ matrix.package }}" --features "$features"
+          done
+      - name: Strict Clippy (inherited errors remain blockers)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p "${{ matrix.package }}" --lib --features rapier,parallel -- -D warnings
