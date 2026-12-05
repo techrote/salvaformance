@@ -62,9 +62,21 @@ impl SolverCounters {
 
 impl Display for SolverCounters {
     fn fmt(&self, f: &mut Formatter) -> Result {
-        writeln!(f, "Non-pressure resolution time: {}", self.non_pressure_resolution_time)?;
-        writeln!(f, "Pressure resolution time: {}", self.pressure_resolution_time)?;
-        writeln!(f, "Divergence resolution time: {}", self.divergence_resolution_time)?;
+        writeln!(
+            f,
+            "Non-pressure resolution time: {}",
+            self.non_pressure_resolution_time
+        )?;
+        writeln!(
+            f,
+            "Pressure resolution time: {}",
+            self.pressure_resolution_time
+        )?;
+        writeln!(
+            f,
+            "Divergence resolution time: {}",
+            self.divergence_resolution_time
+        )?;
         writeln!(f, "Fluid kernel time: {}", self.fluid_kernel_time)?;
         writeln!(f, "Boundary kernel time: {}", self.boundary_kernel_time)?;
         writeln!(f, "Boundary volume time: {}", self.boundary_volume_time)?;

@@ -62,13 +62,33 @@ impl StagesCounters {
 
 impl Display for StagesCounters {
     fn fmt(&self, f: &mut Formatter) -> Result {
-        writeln!(f, "Collision detection time: {}", self.collision_detection_time)?;
+        writeln!(
+            f,
+            "Collision detection time: {}",
+            self.collision_detection_time
+        )?;
         writeln!(f, "Solver time: {}", self.solver_time)?;
-        writeln!(f, "Contact computation time: {}", self.contact_computation_time)?;
+        writeln!(
+            f,
+            "Contact computation time: {}",
+            self.contact_computation_time
+        )?;
         writeln!(f, "Kernel evaluation time: {}", self.kernel_evaluation_time)?;
-        writeln!(f, "Density computation time: {}", self.density_computation_time)?;
-        writeln!(f, "Pressure solver step time: {}", self.pressure_solver_time)?;
-        writeln!(f, "Force transmission time: {}", self.force_transmission_time)?;
+        writeln!(
+            f,
+            "Density computation time: {}",
+            self.density_computation_time
+        )?;
+        writeln!(
+            f,
+            "Pressure solver step time: {}",
+            self.pressure_solver_time
+        )?;
+        writeln!(
+            f,
+            "Force transmission time: {}",
+            self.force_transmission_time
+        )?;
         Ok(())
     }
 }
