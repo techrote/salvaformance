@@ -285,6 +285,16 @@ impl<'a> CouplingManager for ColliderCouplingManager<'a> {
                             .resize(points.len(), na::zero::<math::Real>());
                     }
                     ColliderSampling::DynamicContactSampling => {
+                        // Dynamic boundaries have no samples when no fluid can interact.
+                        // Static samples still contribute to boundary-boundary volumes.
+                        if !fluids
+                            .iter()
+                            .any(|fluid| fluid.interaction_groups.test(boundary.interaction_groups))
+                        {
+                            boundary.clear_forces(true);
+                            continue;
+                        }
+
                         let prediction = h * na::convert::<_, math::Real>(0.5);
                         let margin = particle_radius * na::convert::<_, math::Real>(0.1);
                         let collider_pos = collider.position();
@@ -405,5 +415,164 @@ impl<'a> CouplingManager for ColliderCouplingManager<'a> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod group_filter_tests {
+    use super::*;
+    use crate::object::interaction_groups::{Group, InteractionGroups};
+    use crate::object::{Boundary, FluidHandle};
+    use rapier::dynamics::RigidBodyBuilder;
+    use rapier::geometry::ColliderBuilder;
+
+    fn point(x: math::Real, y: math::Real) -> math::Vector<math::Real> {
+        let mut p = math::Vector::zeros();
+        p.x = x;
+        p.y = y;
+        p
+    }
+
+    fn wall() -> ColliderBuilder {
+        #[cfg(feature = "dim2")]
+        let builder = ColliderBuilder::cuboid(1.0, 0.05);
+        #[cfg(feature = "dim3")]
+        let builder = ColliderBuilder::cuboid(1.0, 0.05, 1.0);
+        builder
+    }
+
+    fn active() -> InteractionGroups {
+        InteractionGroups::new(Group::GROUP_1, Group::GROUP_1)
+    }
+
+    fn excluded() -> InteractionGroups {
+        InteractionGroups::new(Group::GROUP_2, Group::GROUP_2)
+    }
+
+    fn fluid(pipeline: &mut FluidsPipeline, groups: InteractionGroups) -> FluidHandle {
+        let mut fluid = Fluid::new(vec![point(0.0, 0.12)], 0.05, 1000.0, groups);
+        fluid.velocities[0] = point(0.0, -1.0);
+        pipeline.liquid_world.add_fluid(fluid)
+    }
+
+    #[test]
+    fn excluded_dynamic_collider_matches_no_boundary_control() {
+        let mut control = FluidsPipeline::new(0.05, 2.0);
+        let control_fluid = fluid(&mut control, active());
+        let mut pipeline = FluidsPipeline::new(0.05, 2.0);
+        let handle = fluid(&mut pipeline, active());
+        let mut colliders = ColliderSet::new();
+        let mut bodies = RigidBodySet::new();
+        let collider = colliders.insert(wall().build());
+        let boundary = pipeline
+            .liquid_world
+            .add_boundary(Boundary::new(Vec::new(), excluded()));
+        assert!(pipeline
+            .coupling
+            .register_coupling(boundary, collider, ColliderSampling::DynamicContactSampling)
+            .is_none());
+        let empty_colliders = ColliderSet::new();
+        let mut empty_bodies = RigidBodySet::new();
+        for _ in 0..40 {
+            control.step(
+                &RapierVector::ZERO,
+                0.01,
+                &empty_colliders,
+                &mut empty_bodies,
+            );
+            pipeline.step(&RapierVector::ZERO, 0.01, &colliders, &mut bodies);
+            let sample = &pipeline.liquid_world.boundaries()[boundary];
+            assert!(sample.positions.is_empty());
+            assert!(sample.velocities.is_empty());
+            assert!(sample.volumes.is_empty());
+            assert_eq!(
+                pipeline.liquid_world.counters.cd.ncontacts,
+                control.liquid_world.counters.cd.ncontacts
+            );
+            let actual = &pipeline.liquid_world.fluids()[handle];
+            let reference = &control.liquid_world.fluids()[control_fluid];
+            assert_eq!(actual.positions, reference.positions);
+            assert_eq!(actual.velocities, reference.velocities);
+        }
+        assert!(pipeline.liquid_world.fluids()[handle].positions[0].y < -0.05);
+    }
+
+    #[test]
+    fn mask_changes_clear_samples_and_forces_and_allow_reentry() {
+        let mut pipeline = FluidsPipeline::new(0.05, 2.0);
+        let handle = fluid(&mut pipeline, active());
+        let mut colliders = ColliderSet::new();
+        let mut bodies = RigidBodySet::new();
+        let body = bodies.insert(RigidBodyBuilder::dynamic().build());
+        let collider = colliders.insert_with_parent(wall().build(), body, &mut bodies);
+        let boundary = pipeline
+            .liquid_world
+            .add_boundary(Boundary::new(Vec::new(), active()));
+        assert!(pipeline
+            .coupling
+            .register_coupling(boundary, collider, ColliderSampling::DynamicContactSampling)
+            .is_none());
+        pipeline.step(&RapierVector::ZERO, 0.001, &colliders, &mut bodies);
+        assert!(!pipeline.liquid_world.boundaries()[boundary]
+            .positions
+            .is_empty());
+        pipeline.liquid_world.boundaries_mut()[boundary].interaction_groups = excluded();
+        pipeline.step(&RapierVector::ZERO, 0.001, &colliders, &mut bodies);
+        let b = &pipeline.liquid_world.boundaries()[boundary];
+        assert!(b.positions.is_empty());
+        assert!(b.velocities.is_empty());
+        assert!(b.volumes.is_empty());
+        assert!(b.forces.as_ref().unwrap().read().unwrap().is_empty());
+        assert!(pipeline.coupling.entries[&collider].features.is_empty());
+        pipeline.liquid_world.boundaries_mut()[boundary].interaction_groups = active();
+        let f = &mut pipeline.liquid_world.fluids_mut()[handle];
+        f.positions[0] = point(0.0, 0.12);
+        f.velocities[0] = point(0.0, -1.0);
+        pipeline.step(&RapierVector::ZERO, 0.001, &colliders, &mut bodies);
+        assert!(!pipeline.liquid_world.boundaries()[boundary]
+            .positions
+            .is_empty());
+    }
+
+    #[test]
+    fn one_interacting_fluid_is_enough_and_static_samples_are_preserved() {
+        let mut pipeline = FluidsPipeline::new(0.05, 2.0);
+        let _active_fluid = fluid(&mut pipeline, active());
+        let other = fluid(&mut pipeline, excluded());
+        pipeline.liquid_world.fluids_mut()[other].positions[0] = point(0.5, 0.12);
+        let mut colliders = ColliderSet::new();
+        let mut bodies = RigidBodySet::new();
+        let collider = colliders.insert(wall().build());
+        let boundary = pipeline
+            .liquid_world
+            .add_boundary(Boundary::new(Vec::new(), active()));
+        assert!(pipeline
+            .coupling
+            .register_coupling(boundary, collider, ColliderSampling::DynamicContactSampling)
+            .is_none());
+        let static_collider = colliders.insert(wall().build());
+        let static_boundary = pipeline
+            .liquid_world
+            .add_boundary(Boundary::new(Vec::new(), InteractionGroups::none()));
+        // Group NONE versus groups with nonzero filters and memberships is disjoint.
+        assert!(pipeline
+            .coupling
+            .register_coupling(
+                static_boundary,
+                static_collider,
+                ColliderSampling::StaticSampling(vec![point(0.0, 0.05)]),
+            )
+            .is_none());
+        pipeline.step(&RapierVector::ZERO, 0.001, &colliders, &mut bodies);
+        assert_eq!(
+            pipeline.liquid_world.boundaries()[boundary].positions.len(),
+            1
+        );
+        assert_eq!(
+            pipeline.liquid_world.boundaries()[static_boundary]
+                .positions
+                .len(),
+            1
+        );
     }
 }
