@@ -1,0 +1,88 @@
+name: Boundary performance laboratory
+
+on:
+  push:
+    branches:
+      - perf/boundary-lab-001
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile both configurations and run smoke cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc -Vv
+          cargo -V
+          cargo build -p salva2d --release --features rapier --example boundary_count
+          for mode in dynamic static excluded; do
+            target/release/examples/boundary_count 4 1000 "$mode" 1 5 10
+            target/release/examples/boundary_count 2048 1000 "$mode" 1 5 10
+          done
+          cargo build -p salva2d --release --locked --features rapier,parallel --example boundary_count
+          for mode in dynamic static excluded; do
+            target/release/examples/boundary_count 4 1000 "$mode" 2 5 10
+            target/release/examples/boundary_count 2048 1000 "$mode" 2 5 10
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: baseline-lock
+          path: Cargo.lock
+          if-no-files-found: error
+  baseline:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [dynamic, static, excluded]
+        particles: [1000, 7000]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: baseline-lock
+      - name: Benchmark original simulation
+        shell: bash
+        env:
+          MODE: ${{ matrix.mode }}
+          PARTICLES: ${{ matrix.particles }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            git rev-parse HEAD
+            rustc -Vv
+            cargo -V
+            uname -a
+            lscpu
+            nproc
+            sha256sum Cargo.lock
+          } > evidence/machine.txt
+          cp Cargo.lock evidence/
+          echo "mode,particles,tiles,boundaries,threads,parallel,warmup,steps,mean_ms,p95_ms,mean_samples,min_samples,max_samples,mean_contacts,mean_empty_boundaries,mean_substeps,max_escaped_particles" > evidence/baseline.csv
+          cargo build -p salva2d --release --locked --features rapier --example boundary_count
+          for n in 4 16 64 256 1024 2048; do
+            target/release/examples/boundary_count "$n" "$PARTICLES" "$MODE" 1 60 200 | tee -a evidence/baseline.csv
+          done
+          cargo build -p salva2d --release --locked --features rapier,parallel --example boundary_count
+          for threads in 1 2 4 default; do
+            for n in 4 16 64 256 1024 2048; do
+              target/release/examples/boundary_count "$n" "$PARTICLES" "$MODE" "$threads" 60 200 | tee -a evidence/baseline.csv
+            done
+          done
+          test "$(wc -l < evidence/baseline.csv)" -eq 31
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: baseline-${{ matrix.mode }}-${{ matrix.particles }}
+          path: evidence/
+          if-no-files-found: error
